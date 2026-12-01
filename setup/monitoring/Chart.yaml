@@ -1,0 +1,5 @@
+apiVersion: v2
+name: prometheus-custom
+description: Homelab monitoring - Prometheus, Alertmanager, Grafana, node-exporter, SMART disk monitoring
+type: application
+version: 0.1.0 
