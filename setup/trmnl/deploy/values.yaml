@@ -1,11 +1,11 @@
 image:
-  repository: registry.kroup.xyz/trmnl-app
-  tag: latest
+  repository: registry.home:80/trmnl-homelab-push
+  tag: 0.1
   pullPolicy: Always
 
 cronjob:
   # every hour at minute 0
-  schedule: "0 */2 * * *"
+  schedule: "* 15 * * *"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 1
@@ -15,12 +15,6 @@ job:
   # don't retry on failure (prevents "run another" retry pod)
   backoffLimit: 0
   # optional safety limit: kill job if it runs too long
-  # activeDeadlineSeconds: 3600
-
-command:
-  - python
-args:
-  - -m
-  - scraper.main
+  activeDeadlineSeconds: 30
 
 resources: {}
