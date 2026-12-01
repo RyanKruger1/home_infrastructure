@@ -1,0 +1,23 @@
+# clusterissuer-staging.yaml
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer              # cluster-wide: usable from any namespace (no namespace field)
+metadata:
+  name: letsencrypt-staging      # the name Gateways/Certificates will refer to
+spec:
+  acme:                          # ACME = the protocol Let's Encrypt speaks
+    server: https://acme-v02.api.letsencrypt.org/directory   # STAGING: test certs, generous limits
+    email:  ryankruger45@gmail.com     # identifies your Let's Encrypt account
+    privateKeySecretRef:
+      name: letsencrypt-prod-account    # where cert-manager keeps your ACME *account* key (not a certificate)
+    solvers:                     # how to prove you control the domain
+      - dns01:                   # by creating a TXT record...
+          webhook:               # ...through a plugin
+            groupName: porkbun.talinx.dev   # which plugin: must match the webhook's APIService group
+            solverName: porkbun             # which solver inside that plugin
+            config:                         # passed to the plugin: where its credentials are
+              apiKey:
+                name: porkbun-secret        # the Secret you created
+                key: PORKBUN_API_KEY        # the key inside it holding pk1_...
+              secretApiKey:
+                name: porkbun-secret
+                key: PORKBUN_SECRET_API_KEY # ...holding sk1_...
