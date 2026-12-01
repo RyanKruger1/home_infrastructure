@@ -726,13 +726,8 @@ server:
 
   ## Vertical Pod Autoscaler config
   ## Ref: https://github.com/kubernetes/autoscaler/tree/master/vertical-pod-autoscaler
-  verticalAutoscaler:
-    ## If true a VPA object will be created for the controller (either StatefulSet or Deployemnt, based on above configs)
-    enabled: false
-    # updateMode: "Auto"
-    # containerPolicies:
-    # - containerName: 'prometheus-server'
-
+  # verticalAutoscaler was removed by Ryan if you need it you can redownload it from artifact hub.
+  # Sorry
   # Custom DNS configuration to be added to prometheus server pods
   dnsConfig: {}
     # nameservers:
