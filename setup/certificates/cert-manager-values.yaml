@@ -6,7 +6,7 @@ crds:
   enabled: true    # install them together with the chart (without them nothing works)
   keep: true       # leave them in place on `helm uninstall`, so your certificates aren't deleted with them
 
-# --- Let cert-manager create certificates for Gateway HTTPS listeners ---
+# --r Gateway- Let cert-manager create certificates fo HTTPS listeners ---
 config:
   gatewayAPI:
     enabled: true
@@ -17,4 +17,4 @@ config:
 # the cluster's DNS chain (node resolver / Pi-hole), which may see things differently.
 extraArgs:
   - --dns01-recursive-nameservers-only
-  - --dns01-recursive-nameservers=8.8.8.8:53,1.1.1.1:53
+  - --dns01-recursive-nameservers=192.168.50.113:53,8.8.8.8:53,1.1.1.1:53
