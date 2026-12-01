@@ -1,0 +1,13 @@
+# test-certificate.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: registry-test            # name of this request
+  namespace: default             # the Gateway's namespace (that's where the real one will live too)
+spec:
+  secretName: registry-test-tls  # where the finished certificate + key will be stored
+  issuerRef:
+    name: letsencrypt-staging    # use your staging ClusterIssuer...
+    kind: ClusterIssuer          # ...which is cluster-wide (not a namespaced Issuer)
+  dnsNames:
+    - registry.kroup.xyz         # the name(s) the certificate is valid for
