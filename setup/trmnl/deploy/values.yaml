@@ -1,5 +1,5 @@
 image:
-  repository: registry.home:80/trmnl-homelab-push
+  repository: registry.kroup.xyz/trmnl-homelab-push
   tag: 0.1
   pullPolicy: Always
 
