@@ -2,7 +2,7 @@
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer              # cluster-wide: usable from any namespace (no namespace field)
 metadata:
-  name: letsencrypt-production     # the name Gateways/Certificates will refer to
+  name: letsencrypt-prod   # the name Gateways/Certificates will refer to
 spec:
   acme:                          # ACME = the protocol Let's Encrypt speaks
     server: https://acme-v02.api.letsencrypt.org/directory   # production
