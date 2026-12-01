@@ -1,11 +1,11 @@
-# clusterissuer-staging.yaml
+# clusterissuer-production.yaml
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer              # cluster-wide: usable from any namespace (no namespace field)
 metadata:
-  name: letsencrypt-staging      # the name Gateways/Certificates will refer to
+  name: letsencrypt-production     # the name Gateways/Certificates will refer to
 spec:
   acme:                          # ACME = the protocol Let's Encrypt speaks
-    server: https://acme-v02.api.letsencrypt.org/directory   # STAGING: test certs, generous limits
+    server: https://acme-v02.api.letsencrypt.org/directory   # production
     email:  ryankruger45@gmail.com     # identifies your Let's Encrypt account
     privateKeySecretRef:
       name: letsencrypt-prod-account    # where cert-manager keeps your ACME *account* key (not a certificate)
