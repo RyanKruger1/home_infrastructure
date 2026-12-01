@@ -189,10 +189,19 @@ def push(payload):
     body = json.dumps({"merge_variables": payload}, separators=(",", ":")).encode()
     if len(body) > 2000:
         print(f"warning: payload is {len(body)} bytes; TRMNL's free webhook limit is about 2 KB", file=sys.stderr)
-    req = urllib.request.Request(HOOK, data=body, method="POST",
-                                 headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=15) as r:
-        print(f"pushed {len(body)} bytes, HTTP {r.status}")
+    # TRMNL sits behind Cloudflare, which answers 403 to Python's default
+    # "Python-urllib/3.x" User-Agent, so send a normal one.
+    req = urllib.request.Request(HOOK, data=body, method="POST", headers={
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "Mozilla/5.0 (compatible; homelab-trmnl-push/1.1)",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            print(f"pushed {len(body)} bytes, HTTP {r.status}")
+    except urllib.error.HTTPError as e:
+        detail = e.read(300).decode("utf-8", "replace")
+        sys.exit(f"TRMNL rejected the push: HTTP {e.code} {e.reason}\n{detail}")
 
 
 def main():
