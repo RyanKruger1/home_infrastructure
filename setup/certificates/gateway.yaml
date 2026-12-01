@@ -1,0 +1,28 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: eg
+  namespace: default
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod   # NEW: cert-manager handles TLS listeners here
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: http                     # unchanged: Immich, Prometheus
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: All
+
+    - name: https-registry           # NEW: the registry over HTTPS
+      hostname: registry.kroup.xyz   # only requests for this name use this listener
+      port: 443
+      protocol: HTTPS
+      allowedRoutes:
+        namespaces:
+          from: All                  # Zot's route lives in another namespace
+      tls:
+        mode: Terminate              # Envoy decrypts here; traffic to Zot inside the cluster is plain HTTP
+        certificateRefs:
+          - name: registry-kroup-xyz-tls   # the Secret cert-manager will create and fill
