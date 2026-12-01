@@ -824,9 +824,9 @@ scrapeConfigs:
       - targets:
           - localhost:9090
   smartctl:
-  static_configs:
-    - targets:
-        - 192.168.50.85:9633
+    static_configs:
+      - targets:
+          - 192.168.50.85:9633
   kubernetes-api-servers:
     enabled: true
     job_name: ""
