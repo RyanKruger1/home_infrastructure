@@ -1,0 +1,20 @@
+# cert-manager-values.yaml
+# Chart: oci://quay.io/jetstack/charts/cert-manager, version v1.21.3
+
+# --- CRDs: the new resource types cert-manager adds (Certificate, ClusterIssuer, ...) ---
+crds:
+  enabled: true    # install them together with the chart (without them nothing works)
+  keep: true       # leave them in place on `helm uninstall`, so your certificates aren't deleted with them
+
+# --- Let cert-manager create certificates for Gateway HTTPS listeners ---
+config:
+  gatewayAPI:
+    enabled: true
+
+# --- Extra command-line flags for the cert-manager controller ---
+# Before asking Let's Encrypt to verify, cert-manager checks the TXT record itself.
+# These flags make it ask public DNS servers directly, instead of going through
+# the cluster's DNS chain (node resolver / Pi-hole), which may see things differently.
+extraArgs:
+  - --dns01-recursive-nameservers-only
+  - --dns01-recursive-nameservers=8.8.8.8:53,1.1.1.1:53

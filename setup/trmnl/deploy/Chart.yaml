@@ -1,4 +1,4 @@
-apiVersion: v2
+apiVersion: v1
 name: python-cronjob
 description: Run a Python project as a Kubernetes CronJob to send data to 
 type: application
