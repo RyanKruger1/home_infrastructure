@@ -1,10 +1,5 @@
 replicaCount: 1
 
-image:
-  repository: registry
-  tag: "2"
-  pullPolicy: IfNotPresent
-
 service:
   type: ClusterIP
   port: 5000
