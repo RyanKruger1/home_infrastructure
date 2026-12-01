@@ -95,6 +95,9 @@ httproute:
   parentRefs:
     - name: eg
       namespace: default
+      sectionName: https-registry
+    - name: eg
+      namespace: default
       sectionName: http
   # Example parentRefs configuration:
   # - name: my-gateway
@@ -102,6 +105,7 @@ httproute:
   #   sectionName: https  # Optional: specific listener on the gateway
   # -- Hostnames to match for this HTTPRoute.
   hostnames:
+   - registry.kroup.xyz
    - registry.home
   # Example:
   # - "zot.example.com"
