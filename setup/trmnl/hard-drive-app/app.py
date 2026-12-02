@@ -38,7 +38,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 PROM = os.environ.get("PROM_URL", "http://prometheus-server.monitoring.svc.cluster.local").rstrip("/")
-HOOK = os.environ.get("TRMNL_WEBHOOK", "https://trmnl.com/api/custom_plugins/98a72020-94eb-44de-aee1-e7af222bf26e")
+HOOK = os.environ.get("TRMNL_WEBHOOK", "https://trmnl.com/api/custom_plugins/282c3c99-5399-4889-bfaa-04e69e15347a")
 SEL_ENV = os.environ.get("NODE_SELECTOR", "").strip()
 MAX_NODES = int(os.environ.get("MAX_NODES", "6"))
 MAX_ALERTS = int(os.environ.get("MAX_ALERTS", "4"))
