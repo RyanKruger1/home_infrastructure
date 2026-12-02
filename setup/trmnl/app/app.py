@@ -34,27 +34,30 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-PROM = os.environ.get("PROM_URL", "http://localhost:9090").rstrip("/")
+PROM = os.environ.get("PROM_URL", "http://prometheus-server.monitoring.svc.cluster.local").rstrip("/")
 HOOK = os.environ.get("TRMNL_WEBHOOK", "https://trmnl.com/api/custom_plugins/98a72020-94eb-44de-aee1-e7af222bf26e")
-SEL = os.environ.get("NODE_SELECTOR", 'job="node"')
+SEL_ENV = os.environ.get("NODE_SELECTOR", "").strip()
 MAX_NODES = int(os.environ.get("MAX_NODES", "6"))
 MAX_ALERTS = int(os.environ.get("MAX_ALERTS", "4"))
 DRY = os.environ.get("DRY_RUN") == "1"
 SSEL = os.environ.get("SMART_SELECTOR", "")
 MAX_DISKS = int(os.environ.get("MAX_DISKS", "3"))
+DRIVES_HOOK = os.environ.get("TRMNL_DRIVES_WEBHOOK", "")
+MAX_DRIVE_ROWS = int(os.environ.get("MAX_DRIVE_ROWS", "9"))
 FS = 'fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|devtmpfs"'
 
-QUERIES = {
-    "up": f"up{{{SEL}}}",
-    "cpu": f'100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{{{SEL},mode="idle"}}[5m])))',
-    "mem": f"100 * (1 - node_memory_MemAvailable_bytes{{{SEL}}} / node_memory_MemTotal_bytes{{{SEL}}})",
-    # Fullest real filesystem on each host
-    "dsk": f"max by (instance) (100 * (1 - node_filesystem_avail_bytes{{{SEL},{FS}}} / node_filesystem_size_bytes{{{SEL},{FS}}}))",
-    # Hottest sensor on each host (needs the hwmon collector; VMs usually report nothing)
-    "tmp": f"max by (instance) (node_hwmon_temp_celsius{{{SEL}}})",
-    "upd": f"(time() - node_boot_time_seconds{{{SEL}}}) / 86400",
-    "name": f"node_uname_info{{{SEL}}}",
-}
+def queries(SEL):
+    return {
+        "up": f"up{{{SEL}}}",
+        "cpu": f'100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{{{SEL},mode="idle"}}[5m])))',
+        "mem": f"100 * (1 - node_memory_MemAvailable_bytes{{{SEL}}} / node_memory_MemTotal_bytes{{{SEL}}})",
+        # Fullest real filesystem on each host
+        "dsk": f"max by (instance) (100 * (1 - node_filesystem_avail_bytes{{{SEL},{FS}}} / node_filesystem_size_bytes{{{SEL},{FS}}}))",
+        # Hottest sensor on each host (needs the hwmon collector; VMs usually report nothing)
+        "tmp": f"max by (instance) (node_hwmon_temp_celsius{{{SEL}}})",
+        "upd": f"(time() - node_boot_time_seconds{{{SEL}}}) / 86400",
+        "name": f"node_uname_info{{{SEL}}}",
+    }
 
 
 def prom(q):
@@ -87,19 +90,23 @@ def by_disk(q):
     return out
 
 
-def smart():
-    """Disk health from smartctl_exporter. Returns None if it isn't scraped."""
+def drives():
+    """Per-drive SMART details from smartctl_exporter. Returns [] if it isn't scraped."""
     sel = f"{SSEL}," if SSEL else ""
     attr = lambda name: by_disk(f'smartctl_device_attribute{{{sel}attribute_name="{name}",attribute_value_type="raw"}}')
     status = by_disk(f"smartctl_device_smart_status{{{SSEL}}}")
     if not status:
-        return None
+        return []
     wear = by_disk(f"smartctl_device_percentage_used{{{SSEL}}}")
     media = by_disk(f"smartctl_device_media_errors{{{SSEL}}}")
     temp = by_disk(f'smartctl_device_temperature{{{sel}temperature_type="current"}}')
+    hours = by_disk(f"smartctl_device_power_on_seconds{{{SSEL}}}")
+    cap = by_disk(f"smartctl_device_capacity_bytes{{{SSEL}}}")
     realloc, pending = attr("Reallocated_Sector_Ct"), attr("Current_Pending_Sector")
+    models = {(m["metric"].get("instance", "?"), m["metric"].get("device", "?")): m["metric"].get("model_name", "")
+              for m in prom(f"smartctl_device{{{SSEL}}}")}
 
-    bad = []
+    out = []
     for key, ok in status.items():
         why = []
         if ok == 0:
@@ -114,15 +121,37 @@ def smart():
             why.append(f"{media[key]:.0f} media err")
         if temp.get(key, 0) >= 55:
             why.append(f"{temp[key]:.0f}°")
+        d = {"h": short(key[0])[:12], "d": key[1].replace("/dev/", "")[:10],
+             "m": models.get(key, "")[:30], "s": 2 if ok == 0 else (1 if why else 0)}
         if why:
-            bad.append({"h": short(key[0])[:12], "d": key[1].replace("/dev/", "")[:10],
-                        "w": " · ".join(why)[:40], "f": int(ok == 0)})
-    bad.sort(key=lambda d: -d["f"])
+            d["x"] = " · ".join(why)[:40]
+        if key in cap:
+            tb = cap[key] / 1e12
+            d["c"] = f"{tb:.0f}T" if tb >= 9.5 else (f"{tb:.1f}T" if tb >= 1 else f"{cap[key] / 1e9:.0f}G")
+        if key in temp:
+            d["t"] = round(temp[key])
+        if key in hours:
+            d["a"] = round(hours[key] / 31_557_600, 1)  # years powered on
+        if key in wear:
+            d["w"] = round(wear[key])
+        sectors = realloc.get(key, 0) + pending.get(key, 0) + media.get(key, 0)
+        if key in realloc or key in pending or key in media:
+            d["b"] = round(sectors)
+        out.append(d)
+    out.sort(key=lambda d: (-d["s"], d["h"], d["d"]))
+    return out
+
+
+def smart(disks):
+    """Compact SMART summary for the main hardware screen."""
+    if not disks:
+        return None
+    bad = [{"h": d["h"], "d": d["d"], "w": d.get("x", ""), "f": int(d["s"] == 2)} for d in disks if d["s"]]
     return {
-        "ok": len(status) - len(bad), "tot": len(status),
+        "ok": len(disks) - len(bad), "tot": len(disks),
         "bad": bad[:MAX_DISKS], "more": max(0, len(bad) - MAX_DISKS),
-        "tmax": round(max(temp.values(), default=0)),
-        "wmax": round(max(wear.values(), default=0)),
+        "tmax": max((d.get("t", 0) for d in disks), default=0),
+        "wmax": max((d.get("w", 0) for d in disks), default=0),
     }
 
 
@@ -137,7 +166,19 @@ def short(instance):
     return host if host.replace(".", "").isdigit() else host.split(".")[0]
 
 
+def node_selector():
+    """Use NODE_SELECTOR if it matches something; otherwise find node_exporter's job name(s) automatically."""
+    if SEL_ENV and prom(f"node_boot_time_seconds{{{SEL_ENV}}}"):
+        return SEL_ENV
+    jobs = sorted({s["metric"].get("job", "") for s in prom("node_boot_time_seconds")} - {""})
+    sel = f'job=~"{"|".join(jobs)}"' if jobs else 'job="node"'
+    note = f"NODE_SELECTOR {SEL_ENV!r} matched nothing; " if SEL_ENV else ""
+    print(f"{note}using auto-detected {sel}", file=sys.stderr)
+    return sel
+
+
 def collect():
+    QUERIES = queries(node_selector())
     data = {k: by_instance(v) for k, v in QUERIES.items() if k != "name"}
     names = {s["metric"].get("instance"): s["metric"].get("nodename") for s in prom(QUERIES["name"])}
     for inst, nodename in names.items():
@@ -166,14 +207,13 @@ def collect():
     alerts.sort(key=lambda a: a["s"] != "crit")
 
     try:
-        sm = smart()
+        disks = drives()
     except Exception:  # SMART is optional; never block the rest of the screen
-        sm = None
+        disks = []
+    sm = smart(disks)
 
-    off = os.environ.get("TZ_OFFSET_MIN")
-    now = datetime.now(timezone(timedelta(minutes=int(off)))) if off else datetime.now()
-    return {
-        "ts": now.strftime("%H:%M"),
+    main = {
+        "ts": stamp(),
         "nup": sum(n["up"] for n in nodes),
         "ntot": len(nodes),
         "crit": sum(a["s"] == "crit" for a in alerts),
@@ -183,15 +223,32 @@ def collect():
         "nodes": nodes[:MAX_NODES],
         **({"sm": sm} if sm else {}),
     }
+    drive_screen = {
+        "ts": main["ts"],
+        "n": len(disks),
+        "ok": sum(d["s"] == 0 for d in disks),
+        "warn": sum(d["s"] == 1 for d in disks),
+        "fail": sum(d["s"] == 2 for d in disks),
+        "tmax": sm["tmax"] if sm else 0,
+        "dr": disks[:MAX_DRIVE_ROWS],
+        "more": max(0, len(disks) - MAX_DRIVE_ROWS),
+    }
+    return main, drive_screen
 
 
-def push(payload):
+def stamp():
+    off = os.environ.get("TZ_OFFSET_MIN")
+    now = datetime.now(timezone(timedelta(minutes=int(off)))) if off else datetime.now()
+    return now.strftime("%H:%M")
+
+
+def push(payload, hook):
     body = json.dumps({"merge_variables": payload}, separators=(",", ":")).encode()
     if len(body) > 2000:
         print(f"warning: payload is {len(body)} bytes; TRMNL's free webhook limit is about 2 KB", file=sys.stderr)
     # TRMNL sits behind Cloudflare, which answers 403 to Python's default
     # "Python-urllib/3.x" User-Agent, so send a normal one.
-    req = urllib.request.Request(HOOK, data=body, method="POST", headers={
+    req = urllib.request.Request(hook, data=body, method="POST", headers={
         "Content-Type": "application/json",
         "Accept": "application/json",
         "User-Agent": "Mozilla/5.0 (compatible; homelab-trmnl-push/1.1)",
@@ -206,15 +263,18 @@ def push(payload):
 
 def main():
     try:
-        payload = collect()
-    except Exception as e:  # Prometheus unreachable: still tell the screen
-        payload = {"ts": time.strftime("%H:%M"), "err": str(e)[:120], "nodes": [], "al": []}
+        payload, drive_screen = collect()
+    except Exception as e:  # Prometheus unreachable: still tell the screens
+        err = {"ts": stamp(), "err": str(e)[:120]}
+        payload, drive_screen = {**err, "nodes": [], "al": []}, {**err, "dr": []}
     if DRY or not HOOK:
-        print(json.dumps(payload, indent=2))
+        print(json.dumps({"hardware": payload, "drives": drive_screen}, indent=2))
         if not HOOK and not DRY:
             sys.exit("TRMNL_WEBHOOK is not set (printed payload above)")
         return
-    push(payload)
+    push(payload, HOOK)
+    if DRIVES_HOOK:
+        push(drive_screen, DRIVES_HOOK)
 
 
 if __name__ == "__main__":
