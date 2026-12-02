@@ -310,6 +310,7 @@ def push(payload, hook):
 def main():
     try:
         payload, drive_screen = collect()
+        print(json.dumps({"hardware": payload, "drives": drive_screen}, indent=2))
     except Exception as e:  # Prometheus unreachable: still tell the screens
         err = {"ts": stamp(), "err": str(e)[:120]}
         payload, drive_screen = {**err, "nodes": [], "al": []}, {**err, "dr": []}

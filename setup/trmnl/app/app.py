@@ -42,7 +42,7 @@ MAX_ALERTS = int(os.environ.get("MAX_ALERTS", "4"))
 DRY = os.environ.get("DRY_RUN") == "1"
 SSEL = os.environ.get("SMART_SELECTOR", "")
 MAX_DISKS = int(os.environ.get("MAX_DISKS", "3"))
-DRIVES_HOOK = os.environ.get("TRMNL_DRIVES_WEBHOOK", "")
+DRIVES_HOOK = os.environ.get("TRMNL_DRIVES_WEBHOOK", "https://trmnl.com/api/custom_plugins/282c3c99-5399-4889-bfaa-04e69e15347a")
 MAX_DRIVE_ROWS = int(os.environ.get("MAX_DRIVE_ROWS", "9"))
 FS = 'fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|devtmpfs"'
 
