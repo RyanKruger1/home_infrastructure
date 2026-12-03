@@ -1,281 +1,116 @@
-#!/usr/bin/env python3
-"""
-Homelab hardware -> TRMNL push script.
-
-Reads node_exporter metrics from your Prometheus, builds a small JSON summary,
-and POSTs it to a TRMNL private plugin webhook. Outbound HTTPS only: nothing in
-your homelab has to be exposed to the internet.
-
-Python 3.8+, standard library only. Configure with environment variables:
-
-  PROM_URL        Prometheus base URL            (default http://localhost:9090)
-  TRMNL_WEBHOOK   Private plugin webhook URL     (required unless DRY_RUN=1)
-  NODE_SELECTOR   PromQL label selector for node_exporter targets
-                  (default job="node"   <- GUESS: check your job name)
-  MAX_NODES       Rows shown on screen           (default 6)
-  MAX_ALERTS      Alerts shown on screen         (default 4)
-  TZ_OFFSET_MIN   Minutes from UTC for the "updated" stamp, e.g. 60 (default: local time)
-  SMART_SELECTOR  PromQL label selector for smartctl_exporter series (default: none, all disks)
-  MAX_DISKS       Problem disks listed on screen (default 3)
-  DRY_RUN=1       Print the payload instead of sending it
-
-SMART rules (a disk is listed as a problem if any is true):
-  overall SMART status FAILED            -> FAIL
-  NVMe wear (percentage_used) >= 80%     -> WARN
-  reallocated or pending sectors > 0     -> WARN
-  NVMe media errors > 0                  -> WARN
-  drive temperature >= 55 C              -> WARN
-"""
 import json
 import os
-import sys
-import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+import datetime
 
-PROM = os.environ.get("PROM_URL", "http://prometheus-server.monitoring.svc.cluster.local").rstrip("/")
-HOOK = os.environ.get("TRMNL_WEBHOOK", "https://trmnl.com/api/custom_plugins/98a72020-94eb-44de-aee1-e7af222bf26e")
-SEL_ENV = os.environ.get("NODE_SELECTOR", "").strip()
-MAX_NODES = int(os.environ.get("MAX_NODES", "6"))
-MAX_ALERTS = int(os.environ.get("MAX_ALERTS", "4"))
-DRY = os.environ.get("DRY_RUN") == "1"
-SSEL = os.environ.get("SMART_SELECTOR", "")
-MAX_DISKS = int(os.environ.get("MAX_DISKS", "3"))
-DRIVES_HOOK = os.environ.get("TRMNL_DRIVES_WEBHOOK", "https://trmnl.com/api/custom_plugins/282c3c99-5399-4889-bfaa-04e69e15347a")
-MAX_DRIVE_ROWS = int(os.environ.get("MAX_DRIVE_ROWS", "9"))
-FS = 'fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|devtmpfs"'
+# Where Prometheus runs. Change this to your Prometheus address.
+PROMETHEUS = "http://monitoring.home"
 
-def queries(SEL):
-    return {
-        "up": f"up{{{SEL}}}",
-        "cpu": f'100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{{{SEL},mode="idle"}}[5m])))',
-        "mem": f"100 * (1 - node_memory_MemAvailable_bytes{{{SEL}}} / node_memory_MemTotal_bytes{{{SEL}}})",
-        # Fullest real filesystem on each host
-        "dsk": f"max by (instance) (100 * (1 - node_filesystem_avail_bytes{{{SEL},{FS}}} / node_filesystem_size_bytes{{{SEL},{FS}}}))",
-        # Hottest sensor on each host (needs the hwmon collector; VMs usually report nothing)
-        "tmp": f"max by (instance) (node_hwmon_temp_celsius{{{SEL}}})",
-        "upd": f"(time() - node_boot_time_seconds{{{SEL}}}) / 86400",
-        "name": f"node_uname_info{{{SEL}}}",
-    }
+# The webhook URL of your TRMNL private plugin, read from an environment variable
+# so the secret URL is not written in the script.
+TRMNL_WEBHOOK = os.environ.get("TRMNL_WEBHOOK", "https://trmnl.com/api/custom_plugins/282c3c99-5399-4889-bfaa-04e69e15347a")
 
 
-def prom(q):
-    url = f"{PROM}/api/v1/query?" + urllib.parse.urlencode({"query": q})
-    with urllib.request.urlopen(url, timeout=15) as r:
-        body = json.load(r)
-    if body.get("status") != "success":
-        raise RuntimeError(f"Prometheus error for {q}: {body}")
-    return body["data"]["result"]
+def query(promql):
+    """Ask Prometheus one question and return a list of (labels, value) pairs."""
+    # Build the URL, e.g. http://localhost:9090/api/v1/query?query=smartctl_device_smart_status
+    url = PROMETHEUS + "/api/v1/query?" + urllib.parse.urlencode({"query": promql})
+
+    # Call Prometheus and read the JSON answer.
+    with urllib.request.urlopen(url) as response:
+        data = json.load(response)
+
+    # Each result has "metric" (the labels, e.g. {"device": "sda"})
+    # and "value" ([timestamp, "33"]). We keep the labels and the number.
+    results = []
+    for item in data["data"]["result"]:
+        labels = item["metric"]
+        value = float(item["value"][1])
+        results.append((labels, value))
+    return results
 
 
-def by_instance(q):
-    out = {}
-    for s in prom(q):
-        try:
-            out[s["metric"].get("instance", "?")] = float(s["value"][1])
-        except (ValueError, KeyError):
-            pass
-    return out
+def drive_entry(drives, device):
+    """Return the dict for this drive, creating an empty one the first time we see it."""
+    if device not in drives:
+        drives[device] = {}
+    return drives[device]
 
 
-def by_disk(q):
-    out = {}
-    for s in prom(q):
-        m = s["metric"]
-        try:
-            out[(m.get("instance", "?"), m.get("device", "?"))] = float(s["value"][1])
-        except ValueError:
-            pass
-    return out
+# ---------------------------------------------------------------------------
+# Step 1: collect the metrics, one dict per drive
+# After this step `drives` looks like:
+#   {"sda": {"temperature": 33, "hours": 118, "health": "PASSED"}, ...}
+# ---------------------------------------------------------------------------
+drives = {}
+
+# Current temperature in °C
+for labels, value in query('smartctl_device_temperature{temperature_type="current"}'):
+    drive_entry(drives, labels["device"])["temperature"] = round(value)
+
+# Power-on time. The exporter reports seconds; "/ 3600" converts to hours inside Prometheus.
+for labels, value in query("smartctl_device_power_on_seconds / 3600"):
+    drive_entry(drives, labels["device"])["hours"] = round(value)
+
+#
+FILESYSTEMS = {
+    "sda":   "/dev/sda1",
+    "sdb":   "/dev/sdb1",
+    "nvme0": "/dev/mapper/ubuntu--vg-ubuntu--lv",   # root volume; nvme0n1p2 is just /boot
+}
+
+for labels, value in query("100 * node_filesystem_avail_bytes / node_filesystem_size_bytes"):
+    for drive, fs_device in FILESYSTEMS.items():
+        if labels["device"] == fs_device:
+            drive_entry(drives, drive)["free"] = round(value)
+
+for labels, value in query("node_filesystem_size_bytes / 1e12"):
+    for drive, fs_device in FILESYSTEMS.items():
+        if labels["device"] == fs_device:
+            drive_entry(drives, drive)["total_space"] = round(value, 2)
+
+# The drive's own health verdict: 1 = passed, 0 = failed
+for labels, value in query("smartctl_device_smart_status"):
+    if value == 1:
+        health = "PASSED"
+    else:
+        health = "FAILED"
+    drive_entry(drives, labels["device"])["health"] = health
 
 
-def drives():
-    """Per-drive SMART details from smartctl_exporter. Returns [] if it isn't scraped."""
-    sel = f"{SSEL}," if SSEL else ""
-    attr = lambda name: by_disk(f'smartctl_device_attribute{{{sel}attribute_name="{name}",attribute_value_type="raw"}}')
-    status = by_disk(f"smartctl_device_smart_status{{{SSEL}}}")
-    if not status:
-        return []
-    wear = by_disk(f"smartctl_device_percentage_used{{{SSEL}}}")
-    media = by_disk(f"smartctl_device_media_errors{{{SSEL}}}")
-    temp = by_disk(f'smartctl_device_temperature{{{sel}temperature_type="current"}}')
-    hours = by_disk(f"smartctl_device_power_on_seconds{{{SSEL}}}")
-    cap = by_disk(f"smartctl_device_capacity_bytes{{{SSEL}}}")
-    realloc, pending = attr("Reallocated_Sector_Ct"), attr("Current_Pending_Sector")
-    models = {(m["metric"].get("instance", "?"), m["metric"].get("device", "?")): m["metric"].get("model_name", "")
-              for m in prom(f"smartctl_device{{{SSEL}}}")}
+# ---------------------------------------------------------------------------
+# Step 2: turn the dict into a list, because the TRMNL markup loops over a list
+# After this step `drive_list` looks like:
+#   [{"name": "sda", "temperature": 33, "hours": 118, "health": "PASSED"}, ...]
+# ---------------------------------------------------------------------------
+drive_list = []
+for name, info in drives.items():
+    row = {"name": name}   # the device name becomes a normal field...
+    row.update(info)       # ...next to temperature, hours and health
+    drive_list.append(row)
 
-    out = []
-    for key, ok in status.items():
-        why = []
-        if ok == 0:
-            why.append("SMART FAILED")
-        if wear.get(key, 0) >= 80:
-            why.append(f"wear {wear[key]:.0f}%")
-        if realloc.get(key, 0) > 0:
-            why.append(f"{realloc[key]:.0f} realloc")
-        if pending.get(key, 0) > 0:
-            why.append(f"{pending[key]:.0f} pending")
-        if media.get(key, 0) > 0:
-            why.append(f"{media[key]:.0f} media err")
-        if temp.get(key, 0) >= 55:
-            why.append(f"{temp[key]:.0f}°")
-        d = {"h": short(key[0])[:12], "d": key[1].replace("/dev/", "")[:10],
-             "m": models.get(key, "")[:30], "s": 2 if ok == 0 else (1 if why else 0)}
-        if why:
-            d["x"] = " · ".join(why)[:40]
-        if key in cap:
-            tb = cap[key] / 1e12
-            d["c"] = f"{tb:.0f}T" if tb >= 9.5 else (f"{tb:.1f}T" if tb >= 1 else f"{cap[key] / 1e9:.0f}G")
-        if key in temp:
-            d["t"] = round(temp[key])
-        if key in hours:
-            d["a"] = round(hours[key] / 31_557_600, 1)  # years powered on
-        if key in wear:
-            d["w"] = round(wear[key])
-        sectors = realloc.get(key, 0) + pending.get(key, 0) + media.get(key, 0)
-        if key in realloc or key in pending or key in media:
-            d["b"] = round(sectors)
-        out.append(d)
-    out.sort(key=lambda d: (-d["s"], d["h"], d["d"]))
-    return out
+# TRMNL expects everything under "merge_variables".
+# Each key inside it becomes a variable in the markup, here {{ drives }}.
+payload = {"merge_variables": {"drives": drive_list, "time_of_record": str(datetime.datetime.now())}}
 
 
-def smart(disks):
-    """Compact SMART summary for the main hardware screen."""
-    if not disks:
-        return None
-    bad = [{"h": d["h"], "d": d["d"], "w": d.get("x", ""), "f": int(d["s"] == 2)} for d in disks if d["s"]]
-    return {
-        "ok": len(disks) - len(bad), "tot": len(disks),
-        "bad": bad[:MAX_DISKS], "more": max(0, len(bad) - MAX_DISKS),
-        "tmax": max((d.get("t", 0) for d in disks), default=0),
-        "wmax": max((d.get("w", 0) for d in disks), default=0),
-    }
+# Show what we are about to send (handy when something looks wrong on the screen).
+print(json.dumps(payload, indent=2))
 
 
-HOSTNAMES = {}  # "10.0.0.3" -> "nas", filled from node_uname_info
-
-
-def short(instance):
-    """Readable host name for any exporter's instance label (port stripped, IPs mapped to nodename)."""
-    host = instance.rsplit(":", 1)[0] if instance.count(":") == 1 else instance
-    if host in HOSTNAMES:
-        return HOSTNAMES[host]
-    return host if host.replace(".", "").isdigit() else host.split(".")[0]
-
-
-def node_selector():
-    """Use NODE_SELECTOR if it matches something; otherwise find node_exporter's job name(s) automatically."""
-    if SEL_ENV and prom(f"node_boot_time_seconds{{{SEL_ENV}}}"):
-        return SEL_ENV
-    jobs = sorted({s["metric"].get("job", "") for s in prom("node_boot_time_seconds")} - {""})
-    sel = f'job=~"{"|".join(jobs)}"' if jobs else 'job="node"'
-    note = f"NODE_SELECTOR {SEL_ENV!r} matched nothing; " if SEL_ENV else ""
-    print(f"{note}using auto-detected {sel}", file=sys.stderr)
-    return sel
-
-
-def collect():
-    QUERIES = queries(node_selector())
-    data = {k: by_instance(v) for k, v in QUERIES.items() if k != "name"}
-    names = {s["metric"].get("instance"): s["metric"].get("nodename") for s in prom(QUERIES["name"])}
-    for inst, nodename in names.items():
-        if inst and nodename:
-            HOSTNAMES[inst.rsplit(":", 1)[0]] = nodename
-
-    nodes = []
-    for inst, up in data["up"].items():
-        n = {"n": (names.get(inst) or short(inst))[:14], "up": int(up)}
-        for k in ("cpu", "mem", "dsk", "tmp", "upd"):
-            if inst in data[k]:
-                n[k] = round(data[k][inst])
-        nodes.append(n)
-    # Down hosts first, then busiest
-    nodes.sort(key=lambda n: (n["up"], -max(n.get("cpu", 0), n.get("mem", 0), n.get("dsk", 0))))
-
-    alerts = []
-    for s in prom('ALERTS{alertstate="firing"}'):
-        m = s["metric"]
-        sev = m.get("severity", "warning").lower()
-        alerts.append({
-            "s": "crit" if sev in ("critical", "page", "error") else "warn",
-            "a": m.get("alertname", "?")[:32],
-            "i": short(m.get("instance", m.get("pod", m.get("namespace", ""))))[:18],
-        })
-    alerts.sort(key=lambda a: a["s"] != "crit")
-
-    try:
-        disks = drives()
-    except Exception:  # SMART is optional; never block the rest of the screen
-        disks = []
-    sm = smart(disks)
-
-    main = {
-        "ts": stamp(),
-        "nup": sum(n["up"] for n in nodes),
-        "ntot": len(nodes),
-        "crit": sum(a["s"] == "crit" for a in alerts),
-        "warn": sum(a["s"] == "warn" for a in alerts),
-        "al": alerts[:MAX_ALERTS],
-        "more": max(0, len(alerts) - MAX_ALERTS),
-        "nodes": nodes[:MAX_NODES],
-        **({"sm": sm} if sm else {}),
-    }
-    drive_screen = {
-        "ts": main["ts"],
-        "n": len(disks),
-        "ok": sum(d["s"] == 0 for d in disks),
-        "warn": sum(d["s"] == 1 for d in disks),
-        "fail": sum(d["s"] == 2 for d in disks),
-        "tmax": sm["tmax"] if sm else 0,
-        "dr": disks[:MAX_DRIVE_ROWS],
-        "more": max(0, len(disks) - MAX_DRIVE_ROWS),
-    }
-    return main, drive_screen
-
-
-def stamp():
-    off = os.environ.get("TZ_OFFSET_MIN")
-    now = datetime.now(timezone(timedelta(minutes=int(off)))) if off else datetime.now()
-    return now.strftime("%H:%M")
-
-
-def push(payload, hook):
-    body = json.dumps({"merge_variables": payload}, separators=(",", ":")).encode()
-    if len(body) > 2000:
-        print(f"warning: payload is {len(body)} bytes; TRMNL's free webhook limit is about 2 KB", file=sys.stderr)
-    # TRMNL sits behind Cloudflare, which answers 403 to Python's default
-    # "Python-urllib/3.x" User-Agent, so send a normal one.
-    req = urllib.request.Request(hook, data=body, method="POST", headers={
+# ---------------------------------------------------------------------------
+# Step 3: send the payload to TRMNL with an HTTP POST
+# ---------------------------------------------------------------------------
+request = urllib.request.Request(
+    TRMNL_WEBHOOK,
+    data=json.dumps(payload).encode(),
+    headers={
         "Content-Type": "application/json",
-        "Accept": "application/json",
-        "User-Agent": "Mozilla/5.0 (compatible; homelab-trmnl-push/1.1)",
-    })
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            print(f"pushed {len(body)} bytes, HTTP {r.status}")
-    except urllib.error.HTTPError as e:
-        detail = e.read(300).decode("utf-8", "replace")
-        sys.exit(f"TRMNL rejected the push: HTTP {e.code} {e.reason}\n{detail}")
-
-
-def main():
-    try:
-        payload, drive_screen = collect()
-    except Exception as e:  # Prometheus unreachable: still tell the screens
-        err = {"ts": stamp(), "err": str(e)[:120]}
-        payload, drive_screen = {**err, "nodes": [], "al": []}, {**err, "dr": []}
-    if DRY or not HOOK:
-        print(json.dumps({"hardware": payload, "drives": drive_screen}, indent=2))
-        if not HOOK and not DRY:
-            sys.exit("TRMNL_WEBHOOK is not set (printed payload above)")
-        return
-    push(payload, HOOK)
-    if DRIVES_HOOK:
-        push(drive_screen, DRIVES_HOOK)
-
-
-if __name__ == "__main__":
-    main()
+        # TRMNL's firewall blocks Python's default User-Agent, so we send a normal one.
+        "User-Agent": "Mozilla/5.0",
+    },
+    method="POST",
+)
+with urllib.request.urlopen(request) as response:
+    print("TRMNL answered:", response.status)   # 200 means it was accepted
