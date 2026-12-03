@@ -5,7 +5,7 @@ import urllib.request
 import datetime
 
 # Where Prometheus runs. Change this to your Prometheus address.
-PROMETHEUS = "http://monitoring.home"
+PROMETHEUS = "http://prometheus-server.monitoring.svc.cluster.local"
 
 # The webhook URL of your TRMNL private plugin, read from an environment variable
 # so the secret URL is not written in the script.
